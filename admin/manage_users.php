@@ -24,25 +24,42 @@ elseif ($err_code === 'invalid')  $error = 'Invalid user or role selection.';
 elseif ($err_code === 'notfound') $error = 'User not found.';
 elseif ($err_code === 'dbfail')   $error = 'Database error — role not updated.';
 
-if (isset($_GET['toggle_avail']) && is_numeric($_GET['toggle_avail'])) {
-    $sid  = (int)$_GET['toggle_avail'];
-    $curr = mysqli_fetch_assoc(mysqli_query($conn,
-        "SELECT is_available FROM availability WHERE senior_id = $sid"
-    ));
-    if ($curr) {
-        $new = $curr['is_available'] ? 0 : 1;
-        mysqli_query($conn, "UPDATE availability SET is_available = $new WHERE senior_id = $sid");
-        $message = 'Availability updated.';
-    }
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-if (isset($_GET['delete']) && is_numeric($_GET['delete'])) {
-    $del_id = (int)$_GET['delete'];
-    if ($del_id !== $_SESSION['user_id']) {
-        mysqli_query($conn, "DELETE FROM users WHERE id = $del_id");
-        $message = 'User removed.';
-    } else {
-        $error = 'You cannot delete your own account.';
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $csrf = $_POST['csrf_token'] ?? '';
+    if (!hash_equals($_SESSION['csrf_token'], $csrf)) {
+        http_response_code(403);
+        die('Invalid CSRF token.');
+    }
+
+    if (isset($_POST['toggle_avail']) && is_numeric($_POST['toggle_avail'])) {
+        $sid = (int)$_POST['toggle_avail'];
+        $stmt = mysqli_prepare($conn, "SELECT is_available FROM availability WHERE senior_id = ?");
+        mysqli_stmt_bind_param($stmt, 'i', $sid);
+        mysqli_stmt_execute($stmt);
+        $curr = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
+        if ($curr) {
+            $new = $curr['is_available'] ? 0 : 1;
+            $up = mysqli_prepare($conn, "UPDATE availability SET is_available = ? WHERE senior_id = ?");
+            mysqli_stmt_bind_param($up, 'ii', $new, $sid);
+            mysqli_stmt_execute($up);
+            $message = 'Availability updated.';
+        }
+    }
+
+    if (isset($_POST['delete']) && is_numeric($_POST['delete'])) {
+        $del_id = (int)$_POST['delete'];
+        if ($del_id !== (int)$_SESSION['user_id']) {
+            $del_stmt = mysqli_prepare($conn, "DELETE FROM users WHERE id = ?");
+            mysqli_stmt_bind_param($del_stmt, 'i', $del_id);
+            mysqli_stmt_execute($del_stmt);
+            $message = 'User removed.';
+        } else {
+            $error = 'You cannot delete your own account.';
+        }
     }
 }
 
@@ -124,10 +141,15 @@ require_once '../includes/header.php';
                     <td><?= $user['total_requests'] ?></td>
                     <td>
                         <?php if ($user['role'] === 'senior'): ?>
-                            <a href="?toggle_avail=<?= $user['id'] ?>"
-                               class="status-badge <?= $user['is_available'] ? 'status-resolved' : 'status-open' ?>">
-                                <?= $user['is_available'] ? 'Available' : 'Unavailable' ?>
-                            </a>
+                            <form method="POST" style="display:inline;">
+                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8') ?>">
+                                <input type="hidden" name="toggle_avail" value="<?= (int)$user['id'] ?>">
+                                <button type="submit"
+                                        class="status-badge <?= $user['is_available'] ? 'status-resolved' : 'status-open' ?>"
+                                        style="border:none; cursor:pointer;">
+                                    <?= $user['is_available'] ? 'Available' : 'Unavailable' ?>
+                                </button>
+                            </form>
                         <?php else: ?>
                             <span style="color:var(--muted)">—</span>
                         <?php endif; ?>
@@ -137,11 +159,15 @@ require_once '../includes/header.php';
                     </td>
                     <td>
                         <?php if ($user['id'] !== $_SESSION['user_id']): ?>
-                            <a href="?delete=<?= $user['id'] ?>"
-                               onclick="return confirm('Remove <?= htmlspecialchars($user['full_name']) ?>? Cannot be undone.')"
-                               style="color:var(--danger); font-size:0.85rem; text-decoration:none;">
-                                Remove
-                            </a>
+                            <form method="POST" style="display:inline;"
+                                  onsubmit="return confirm('Remove <?= htmlspecialchars($user['full_name'], ENT_QUOTES, 'UTF-8') ?>? Cannot be undone.')">
+                                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES, 'UTF-8') ?>">
+                                <input type="hidden" name="delete" value="<?= (int)$user['id'] ?>">
+                                <button type="submit"
+                                        style="background:none; border:none; padding:0; cursor:pointer; color:var(--danger); font-size:0.85rem;">
+                                    Remove
+                                </button>
+                            </form>
                         <?php else: ?>
                             <span style="color:var(--muted); font-size:0.85rem;">You</span>
                         <?php endif; ?>
